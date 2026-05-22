@@ -1,0 +1,52 @@
+---
+description: Database access must use Drizzle ORM, schema, and typed queries
+alwaysApply: true
+---
+# Drizzle Database
+
+All database reads and writes must go through Drizzle using this project's schema and client.
+
+## Source of truth
+
+- **Client**: import `db` from [src/db/index.ts](mdc:src/db/index.ts)
+- **Schema & tables**: import from [src/db/schema.ts](mdc:src/db/schema.ts) (`decks`, `cards`, relations)
+- **Migrations**: change [src/db/schema.ts](mdc:src/db/schema.ts), then `npm run db:generate` and `npm run db:migrate` (or `db:push` for local-only)
+
+## Required
+
+- Use Drizzle query builders: `db.select()`, `db.insert()`, `db.update()`, `db.delete()`, `db.query.*`
+- Use schema table/column objects in `.from()`, `.where()`, `.values()`, `.set()` (e.g. `eq(decks.clerkUserId, userId)`)
+- Scope user data with `clerk_user_id` on `decks`; never return another user's rows
+
+## Forbidden
+
+- Raw SQL strings (`sql\`...\``, `neon().unsafe()`, `client.query()`, manual SQL in app code)
+- Direct `@neondatabase/serverless` usage outside [src/db/index.ts](mdc:src/db/index.ts)
+- Ad-hoc tables or columns not defined in [src/db/schema.ts](mdc:src/db/schema.ts)
+- Other ORMs or query layers for Postgres
+
+## Examples
+
+```typescript
+// ✅ GOOD
+import { eq } from "drizzle-orm";
+import { db } from "@/db";
+import { decks } from "@/db/schema";
+
+const userDecks = await db
+  .select()
+  .from(decks)
+  .where(eq(decks.clerkUserId, userId));
+```
+
+```typescript
+// ❌ BAD — raw SQL in app code
+import { neon } from "@neondatabase/serverless";
+const sql = neon(process.env.DATABASE_URL!);
+await sql`SELECT * FROM decks WHERE clerk_user_id = ${userId}`;
+```
+
+```typescript
+// ❌ BAD — string table/column names
+await db.execute("SELECT * FROM decks");
+```

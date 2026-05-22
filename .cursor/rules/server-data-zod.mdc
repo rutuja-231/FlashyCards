@@ -1,0 +1,131 @@
+---
+description: Server Components for reads, Server Actions for writes, Zod for all validation
+alwaysApply: true
+---
+# Server Data & Zod Validation
+
+## Data retrieval (reads)
+
+All database reads belong in **async Server Components** — fetch with Drizzle in the page or a child server component, then pass serializable props to client UI.
+
+- Resolve the user with `auth()` from `@clerk/nextjs/server` and scope queries per [clerk-auth.mdc](mdc:.cursor/rules/clerk-auth.mdc)
+- Use `db` from [src/db/index.ts](mdc:src/db/index.ts) per [drizzle-database.mdc](mdc:.cursor/rules/drizzle-database.mdc)
+
+## Mutations (writes)
+
+All **inserts, updates, and deletes** go through **Server Actions** (`"use server"`).
+
+- Colocate actions in `src/actions/` (e.g. `src/actions/decks.ts`)
+- Call `auth()` at the start; scope every write with `decks.clerkUserId`
+- Revalidate after mutations: `revalidatePath` / `revalidateTag` as needed
+
+## Validation (Zod)
+
+Use **Zod** for every input boundary — action arguments, and any structured data from the client.
+
+- Define schemas in `src/lib/validations/` (e.g. `deck.ts`)
+- Derive TypeScript types with `z.infer<typeof schema>` — do not duplicate shapes by hand
+- Parse at the top of each action: `schema.safeParse(input)`; on failure return a typed error (do not write to the DB)
+
+Install if missing: `npm install zod`
+
+## Server action signatures
+
+Action parameters must be a **named TypeScript type** inferred from Zod (or an explicit type that matches the schema). **Never use `FormData` as the parameter type.**
+
+```typescript
+// src/lib/validations/deck.ts
+import { z } from "zod";
+
+export const createDeckSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+});
+export type CreateDeckInput = z.infer<typeof createDeckSchema>;
+```
+
+```typescript
+// src/actions/decks.ts
+"use server";
+
+import { auth } from "@clerk/nextjs/server";
+import { revalidatePath } from "next/cache";
+import { createDeckSchema, type CreateDeckInput } from "@/lib/validations/deck";
+import { db } from "@/db";
+import { decks } from "@/db/schema";
+
+export async function createDeck(input: CreateDeckInput) {
+  const { userId } = await auth();
+  if (!userId) return { ok: false as const, error: "Unauthorized" };
+
+  const parsed = createDeckSchema.safeParse(input);
+  if (!parsed.success) return { ok: false as const, error: "Invalid input" };
+
+  await db.insert(decks).values({
+    title: parsed.data.title,
+    clerkUserId: userId,
+  });
+  revalidatePath("/dashboard");
+  return { ok: true as const };
+}
+```
+
+```typescript
+// ✅ GOOD — Server Component read
+import { auth } from "@clerk/nextjs/server";
+import { eq } from "drizzle-orm";
+import { db } from "@/db";
+import { decks } from "@/db/schema";
+
+export default async function DashboardPage() {
+  const { userId } = await auth();
+  if (!userId) return null;
+  const userDecks = await db
+    .select()
+    .from(decks)
+    .where(eq(decks.clerkUserId, userId));
+  return <DeckList decks={userDecks} />;
+}
+```
+
+```typescript
+// ❌ BAD — FormData as the action parameter type
+export async function createDeck(formData: FormData) { ... }
+```
+
+```typescript
+// ❌ BAD — client fetch for app data
+"use client";
+useEffect(() => {
+  fetch("/api/decks").then(...);
+}, []);
+```
+
+```typescript
+// ❌ BAD — Route Handler for CRUD instead of Server Actions / Components
+export async function POST(req: Request) {
+  await db.insert(decks).values(...);
+}
+```
+
+```typescript
+// ❌ BAD — mutation or read without Zod / auth scoping
+export async function updateDeck(input: { id: number; title: string }) {
+  await db.update(decks).set({ title: input.title }).where(eq(decks.id, input.id));
+}
+```
+
+## Forbidden
+
+- `FormData` (or `unknown` alone) as the **declared** server action parameter type
+- Client-side `fetch` / React Query / SWR for loading decks or cards (use Server Components)
+- Route Handlers (`app/api/...`) for app CRUD when a Server Action or Server Component suffices
+- Trusting client-supplied `userId` or skipping `safeParse` before DB writes
+- Raw SQL or non-Drizzle access (see [drizzle-database.mdc](mdc:.cursor/rules/drizzle-database.mdc))
+
+## Checklist for new features
+
+1. Read data in an async Server Component with Clerk + Drizzle scoping
+2. Mutations in `src/actions/*` with `"use server"`
+3. Zod schema + `z.infer` type in `src/lib/validations/*`
+4. `safeParse` at the start of every action; typed return for errors
+5. `revalidatePath` / `revalidateTag` after successful writes

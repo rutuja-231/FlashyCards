@@ -1,0 +1,90 @@
+---
+description: Clerk handles all auth; every data access must be scoped to the signed-in user
+alwaysApply: true
+---
+# Clerk Authentication & Data Isolation
+
+All authentication and session handling is done by **Clerk**. Do not add custom login, JWT/session stores, password flows, or alternate auth libraries.
+
+## Clerk integration
+
+- **Provider**: [src/app/layout.tsx](mdc:src/app/layout.tsx) wraps the app in `ClerkProvider`
+- **Route protection**: [src/proxy.ts](mdc:src/proxy.ts) uses `clerkMiddleware` and `auth.protect()` for protected routes (e.g. `/dashboard`)
+- **Sign-in / sign-up**: use Clerk components on [src/app/sign-in/[[...sign-in]]/page.tsx](mdc:src/app/sign-in/[[...sign-in]]/page.tsx) and [src/app/sign-up/[[...sign-up]]/page.tsx](mdc:src/app/sign-up/[[...sign-up]]/page.tsx)
+
+When adding protected pages or API routes, extend the matcher in `src/proxy.ts` — do not roll your own redirects.
+
+## Identity on the server
+
+In Server Components, Server Actions, and Route Handlers, resolve the user from Clerk — never from cookies, headers, or request body alone:
+
+```typescript
+import { auth } from "@clerk/nextjs/server";
+
+const { userId } = await auth();
+if (!userId) {
+  // redirect, throw unauthorized, or return 401
+}
+```
+
+Use `currentUser()` only when you need profile fields (name, email). For **authorization and database scoping**, use `userId` from `auth()`.
+
+## Data ownership (required)
+
+User-owned rows live on `decks.clerk_user_id` ([src/db/schema.ts](mdc:src/db/schema.ts)). `cards` belong to a deck — there is no `clerk_user_id` on cards.
+
+Every read, insert, update, or delete must enforce ownership:
+
+| Resource | Rule |
+|----------|------|
+| **Decks** | Filter and write with `eq(decks.clerkUserId, userId)` |
+| **Cards** | Only access cards whose `deck_id` belongs to a deck owned by `userId` (join or subquery on `decks`) |
+
+```typescript
+// ✅ GOOD — list decks for the signed-in user only
+const userDecks = await db
+  .select()
+  .from(decks)
+  .where(eq(decks.clerkUserId, userId));
+
+// ✅ GOOD — fetch one deck by id AND owner
+const [deck] = await db
+  .select()
+  .from(decks)
+  .where(and(eq(decks.id, deckId), eq(decks.clerkUserId, userId)));
+if (!deck) notFound(); // or 404 — do not leak existence
+
+// ✅ GOOD — cards scoped through owned deck
+const deckCards = await db
+  .select({ card: cards })
+  .from(cards)
+  .innerJoin(decks, eq(cards.deckId, decks.id))
+  .where(and(eq(cards.deckId, deckId), eq(decks.clerkUserId, userId)));
+```
+
+```typescript
+// ❌ BAD — trust client-supplied user id
+async function getDecks(body: { userId: string }) { ... }
+
+// ❌ BAD — fetch by id only (IDOR)
+await db.select().from(decks).where(eq(decks.id, deckId));
+
+// ❌ BAD — insert deck without owner
+await db.insert(decks).values({ title: "..." });
+```
+
+On **create**, set `clerkUserId` from `auth().userId`, not from the client. On **update/delete**, include `clerkUserId` (or an owned-deck join) in the `where` clause so zero rows updated means unauthorized, not a silent no-op on someone else's data.
+
+## Forbidden
+
+- Custom auth (NextAuth, Lucia, hand-rolled sessions, API keys for end users)
+- Using `deckId` / `cardId` from the URL or body without verifying the parent deck belongs to `userId`
+- Returning 403 with different messages that reveal whether another user's resource exists — prefer generic 404 for single-resource fetches
+- Skipping `auth.protect()` or `userId` checks on “internal” routes
+
+## Checklist for new features
+
+1. Route protected in [src/proxy.ts](mdc:src/proxy.ts) if it requires sign-in
+2. `const { userId } = await auth()` at the start of server logic; bail if missing
+3. Drizzle queries scoped with `decks.clerkUserId` (and deck join for cards)
+4. No user id from client input used for authorization

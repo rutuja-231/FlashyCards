@@ -1,0 +1,12 @@
+---
+alwaysApply: true
+---
+# shadcn UI Usage
+
+- Use shadcn UI for all UI elements in this project.
+- If shadcn UI is not initialized, run:
+  - `npx shadcn@latest init`
+- If a required component is missing, install it with:
+  - `npx shadcn@latest add <component>`
+- Example for button:
+  - `npx shadcn@latest add button`
