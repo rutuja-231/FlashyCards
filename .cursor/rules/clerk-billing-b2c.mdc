@@ -1,0 +1,42 @@
+---
+description: Clerk billing is the source of truth for plans, features, subscriptions, and payment-gated access
+alwaysApply: true
+---
+
+# Clerk Billing (B2C) Rule
+
+Use Clerk Billing for all subscription and payment behavior in this app. Do not implement parallel billing logic.
+
+## Source of truth
+
+- Billing provider is Clerk for **user** subscriptions (B2C), not org billing.
+- Plans used in code must match Clerk slugs exactly:
+  - `free_user`
+  - `pro`
+- Features used in code must match Clerk slugs exactly:
+  - `3_deck_limit`
+  - `unlimited_decks`
+  - `ai_flashcard_generation`
+
+## Required implementation patterns
+
+- Pricing UI must use Clerk `<PricingTable />` on [src/app/pricing/page.tsx](mdc:src/app/pricing/page.tsx).
+- Server-side access checks must use `auth().has()` from `@clerk/nextjs/server`.
+- React UI gating may use `<Protect />` from `@clerk/nextjs`.
+- Protect paid routes/features with entitlement checks, not client-only conditions.
+
+```ts
+import { auth } from "@clerk/nextjs/server";
+
+const { has } = await auth();
+const canUseAi = has({ feature: "ai_flashcard_generation" });
+const isPro = has({ plan: "pro" });
+```
+
+## Enforcement guidelines
+
+- Never trust client-provided plan/feature flags.
+- Never hardcode Stripe logic, price IDs, or custom subscription tables for entitlement decisions.
+- Do not create separate payment-gating systems in DB fields, cookies, or local state.
+- Return clear upgrade messaging when checks fail, and link users to `/pricing`.
+- Keep subscription and feature names centralized and consistent with Clerk Dashboard slugs.

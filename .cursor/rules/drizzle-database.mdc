@@ -8,8 +8,9 @@ All database reads and writes must go through Drizzle using this project's schem
 
 ## Source of truth
 
-- **Client**: import `db` from [src/db/index.ts](mdc:src/db/index.ts)
+- **Client**: import `db` from [src/db/index.ts](mdc:src/db/index.ts) — only inside [src/db/queries/](mdc:src/db/queries/) per [data-handling-patterns.mdc](mdc:.cursor/rules/data-handling-patterns.mdc)
 - **Schema & tables**: import from [src/db/schema.ts](mdc:src/db/schema.ts) (`decks`, `cards`, relations)
+- **Query helpers**: colocate reads/writes in `src/db/queries/*.ts`
 - **Migrations**: change [src/db/schema.ts](mdc:src/db/schema.ts), then `npm run db:generate` and `npm run db:migrate` (or `db:push` for local-only)
 
 ## Required

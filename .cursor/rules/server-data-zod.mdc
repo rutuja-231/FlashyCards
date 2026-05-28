@@ -6,17 +6,17 @@ alwaysApply: true
 
 ## Data retrieval (reads)
 
-All database reads belong in **async Server Components** — fetch with Drizzle in the page or a child server component, then pass serializable props to client UI.
+All database reads belong in **async Server Components** — call query helpers from [src/db/queries/](mdc:src/db/queries/) per [data-handling-patterns.mdc](mdc:.cursor/rules/data-handling-patterns.mdc), then pass serializable props to client UI.
 
-- Resolve the user with `auth()` from `@clerk/nextjs/server` and scope queries per [clerk-auth.mdc](mdc:.cursor/rules/clerk-auth.mdc)
-- Use `db` from [src/db/index.ts](mdc:src/db/index.ts) per [drizzle-database.mdc](mdc:.cursor/rules/drizzle-database.mdc)
+- Resolve the user with `auth()` from `@clerk/nextjs/server` and pass `userId` into query helpers
+- Do not import `db` in pages; Drizzle lives only in `src/db/queries/`
 
 ## Mutations (writes)
 
 All **inserts, updates, and deletes** go through **Server Actions** (`"use server"`).
 
 - Colocate actions in `src/actions/` (e.g. `src/actions/decks.ts`)
-- Call `auth()` at the start; scope every write with `decks.clerkUserId`
+- Call `auth()` at the start; pass `userId` into write helpers in `src/db/queries/`
 - Revalidate after mutations: `revalidatePath` / `revalidateTag` as needed
 
 ## Validation (Zod)
@@ -49,9 +49,8 @@ export type CreateDeckInput = z.infer<typeof createDeckSchema>;
 
 import { auth } from "@clerk/nextjs/server";
 import { revalidatePath } from "next/cache";
+import { insertDeck } from "@/db/queries/decks";
 import { createDeckSchema, type CreateDeckInput } from "@/lib/validations/deck";
-import { db } from "@/db";
-import { decks } from "@/db/schema";
 
 export async function createDeck(input: CreateDeckInput) {
   const { userId } = await auth();
@@ -60,10 +59,7 @@ export async function createDeck(input: CreateDeckInput) {
   const parsed = createDeckSchema.safeParse(input);
   if (!parsed.success) return { ok: false as const, error: "Invalid input" };
 
-  await db.insert(decks).values({
-    title: parsed.data.title,
-    clerkUserId: userId,
-  });
+  await insertDeck(userId, parsed.data);
   revalidatePath("/dashboard");
   return { ok: true as const };
 }
@@ -72,17 +68,12 @@ export async function createDeck(input: CreateDeckInput) {
 ```typescript
 // ✅ GOOD — Server Component read
 import { auth } from "@clerk/nextjs/server";
-import { eq } from "drizzle-orm";
-import { db } from "@/db";
-import { decks } from "@/db/schema";
+import { listDecksForUser } from "@/db/queries/decks";
 
 export default async function DashboardPage() {
   const { userId } = await auth();
   if (!userId) return null;
-  const userDecks = await db
-    .select()
-    .from(decks)
-    .where(eq(decks.clerkUserId, userId));
+  const userDecks = await listDecksForUser(userId);
   return <DeckList decks={userDecks} />;
 }
 ```
@@ -108,10 +99,9 @@ export async function POST(req: Request) {
 ```
 
 ```typescript
-// ❌ BAD — mutation or read without Zod / auth scoping
-export async function updateDeck(input: { id: number; title: string }) {
-  await db.update(decks).set({ title: input.title }).where(eq(decks.id, input.id));
-}
+// ❌ BAD — Drizzle in an action instead of src/db/queries/
+import { db } from "@/db";
+await db.update(decks).set({ title }).where(eq(decks.id, deckId));
 ```
 
 ## Forbidden
@@ -124,8 +114,9 @@ export async function updateDeck(input: { id: number; title: string }) {
 
 ## Checklist for new features
 
-1. Read data in an async Server Component with Clerk + Drizzle scoping
-2. Mutations in `src/actions/*` with `"use server"`
-3. Zod schema + `z.infer` type in `src/lib/validations/*`
-4. `safeParse` at the start of every action; typed return for errors
-5. `revalidatePath` / `revalidateTag` after successful writes
+1. Query helpers in `src/db/queries/*` with ownership scoping ([data-handling-patterns.mdc](mdc:.cursor/rules/data-handling-patterns.mdc))
+2. Read data in an async Server Component via query helpers + `auth()`
+3. Mutations in `src/actions/*` with `"use server"`
+4. Zod schema + `z.infer` type in `src/lib/validations/*`
+5. `safeParse` at the start of every action; typed return for errors
+6. `revalidatePath` / `revalidateTag` after successful writes

@@ -1,0 +1,119 @@
+---
+description: Centralize Drizzle reads and writes in src/db/queries helpers
+alwaysApply: true
+---
+# Data Handling Patterns
+
+All database **reads and writes** go through named helper functions in [src/db/queries/](mdc:src/db/queries/). Server Components and Server Actions call those helpers — they do not import `db` or run Drizzle builders inline.
+
+Related rules: [server-data-zod.mdc](mdc:.cursor/rules/server-data-zod.mdc), [clerk-auth.mdc](mdc:.cursor/rules/clerk-auth.mdc), [drizzle-database.mdc](mdc:.cursor/rules/drizzle-database.mdc).
+
+## Layer responsibilities
+
+| Layer | Location | Does |
+|-------|----------|------|
+| **Queries** | `src/db/queries/*.ts` | All `db.select` / `insert` / `update` / `delete`; ownership filters |
+| **Reads** | `app/**` Server Components | `auth()`, then query helpers |
+| **Writes** | `src/actions/*.ts` | `auth()`, Zod `safeParse`, query helpers, `revalidatePath` |
+
+## Query modules (`src/db/queries/`)
+
+- One file per domain (e.g. `decks.ts`, `cards.ts`).
+- Export named async functions: `listDecksForUser`, `insertDeck`, `deleteCardForUser`, etc.
+- **Auth stays in callers** — query functions receive `userId` (and ids) as arguments; do not call `auth()` inside `src/db/queries/`.
+- Enforce [clerk-auth.mdc](mdc:.cursor/rules/clerk-auth.mdc) scoping inside every helper (`eq(decks.clerkUserId, userId)`, deck joins for cards).
+- Only query files may import `db` from [src/db/index.ts](mdc:src/db/index.ts).
+
+```typescript
+// src/db/queries/decks.ts
+import { count, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { cards, decks } from "@/db/schema";
+
+export async function listDecksForUser(userId: string) {
+  return db
+    .select({
+      id: decks.id,
+      title: decks.title,
+      cardCount: count(cards.id),
+    })
+    .from(decks)
+    .leftJoin(cards, eq(cards.deckId, decks.id))
+    .where(eq(decks.clerkUserId, userId))
+    .groupBy(decks.id, decks.title);
+}
+
+export async function insertDeck(userId: string, data: { title: string }) {
+  const [deck] = await db
+    .insert(decks)
+    .values({ title: data.title, clerkUserId: userId })
+    .returning();
+  return deck;
+}
+```
+
+```typescript
+// ✅ GOOD — Server Component delegates to queries
+import { auth } from "@clerk/nextjs/server";
+import { listDecksForUser } from "@/db/queries/decks";
+
+export default async function DashboardPage() {
+  const { userId } = await auth();
+  if (!userId) return null;
+  const userDecks = await listDecksForUser(userId);
+  return <DeckList decks={userDecks} />;
+}
+```
+
+```typescript
+// ✅ GOOD — Server Action validates, then calls a query helper
+"use server";
+
+import { auth } from "@clerk/nextjs/server";
+import { revalidatePath } from "next/cache";
+import { insertDeck } from "@/db/queries/decks";
+import { createDeckSchema, type CreateDeckInput } from "@/lib/validations/deck";
+
+export async function createDeck(input: CreateDeckInput) {
+  const { userId } = await auth();
+  if (!userId) return { ok: false as const, error: "Unauthorized" };
+
+  const parsed = createDeckSchema.safeParse(input);
+  if (!parsed.success) return { ok: false as const, error: "Invalid input" };
+
+  await insertDeck(userId, parsed.data);
+  revalidatePath("/dashboard");
+  return { ok: true as const };
+}
+```
+
+```typescript
+// ❌ BAD — Drizzle in a page or action
+import { db } from "@/db";
+import { decks } from "@/db/schema";
+
+const userDecks = await db.select().from(decks).where(...);
+```
+
+```typescript
+// ❌ BAD — auth() inside src/db/queries/
+import { auth } from "@clerk/nextjs/server";
+
+export async function listDecksForUser() {
+  const { userId } = await auth();
+  ...
+}
+```
+
+## Forbidden outside `src/db/queries/`
+
+- Importing `db` from `@/db` in `app/`, `src/actions/`, or `src/components/`
+- Inline `db.select()` / `db.insert()` / `db.update()` / `db.delete()` in pages, actions, or UI
+- Duplicating the same Drizzle query in multiple callers — extract a helper instead
+
+## Checklist for new data features
+
+1. Add or extend helpers in `src/db/queries/<domain>.ts` with ownership scoping
+2. Call helpers from Server Components (reads) or Server Actions (writes)
+3. Keep Zod validation in actions only ([server-data-zod.mdc](mdc:.cursor/rules/server-data-zod.mdc))
+4. `revalidatePath` / `revalidateTag` in actions after successful writes

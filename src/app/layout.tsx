@@ -1,19 +1,15 @@
 import type { Metadata } from "next";
-import {
-  ClerkProvider,
-  Show,
-  SignInButton,
-  SignUpButton,
-  UserButton,
-} from "@clerk/nextjs";
+import { ClerkProvider, UserButton } from "@clerk/nextjs";
+import { auth } from "@clerk/nextjs/server";
 import { Poppins } from "next/font/google";
-import { Button } from "@/components/ui/button";
+import Link from "next/link";
 import "./globals.css";
+import { TooltipProvider } from "@/components/ui/tooltip";
 
 const poppins = Poppins({
   variable: "--font-poppins-sans",
   subsets: ["latin"],
-  weight: ["100", "200", "300", "400", "500", "600", "700"],
+  weight: ["400", "500", "600", "700"],
 });
 
 export const metadata: Metadata = {
@@ -21,37 +17,37 @@ export const metadata: Metadata = {
   description: "Smart flashcards for focused study.",
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const { userId } = await auth();
+
   return (
     <html lang="en" className={`${poppins.variable} h-full antialiased`}>
-      <body className="min-h-full font-sans">
+      <body className="flex min-h-screen flex-col font-sans">
         <ClerkProvider
           appearance={{
             cssLayerName: "clerk",
           }}
         >
-          <header className="flex items-center justify-end gap-3 p-4">
-            <Show when="signed-out">
-              <SignInButton mode="modal" fallbackRedirectUrl="/dashboard">
-                <Button type="button" variant="outline" size="sm">
-                  Sign in
-                </Button>
-              </SignInButton>
-              <SignUpButton mode="modal" fallbackRedirectUrl="/dashboard">
-                <Button type="button" size="sm">
-                  Sign up
-                </Button>
-              </SignUpButton>
-            </Show>
-            <Show when="signed-in">
-              <UserButton />
-            </Show>
-          </header>
-          {children}
+          <TooltipProvider>
+            {userId ? (
+              <header className="sticky top-0 z-40 shrink-0 border-b border-border/70 bg-background/70 backdrop-blur-lg supports-[backdrop-filter]:bg-background/60">
+                <div className="mx-auto flex w-full max-w-6xl items-center justify-between px-4 py-3 sm:px-6 lg:px-8">
+                  <Link
+                    href="/dashboard"
+                    className="text-sm font-semibold tracking-tight text-foreground/90 transition-colors hover:text-foreground"
+                  >
+                    FlashyCards
+                  </Link>
+                  <UserButton />
+                </div>
+              </header>
+            ) : null}
+            {children}
+          </TooltipProvider>
         </ClerkProvider>
       </body>
     </html>
